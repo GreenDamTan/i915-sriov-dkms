@@ -535,7 +535,9 @@ static struct i915_address_space *kernel_vm(struct intel_gt *gt)
 		return i915_vm_get(&gt->ggtt->vm);
 }
 
-static int __engines_record_defaults(struct intel_gt *gt)
+static int __engines_record_defaults(struct intel_gt *gt,
+				    intel_engine_mask_t engine_mask,
+				    int *ccs0_request_error)
 {
 	struct i915_request *requests[I915_NUM_ENGINES] = {};
 	struct intel_engine_cs *engine;
@@ -555,6 +557,9 @@ static int __engines_record_defaults(struct intel_gt *gt)
 		struct intel_renderstate so;
 		struct intel_context *ce;
 		struct i915_request *rq;
+
+		if (!(engine_mask & BIT(id)))
+			continue;
 
 		/* We must be able to switch to something! */
 		GEM_BUG_ON(!engine->kernel_context);
@@ -597,6 +602,11 @@ err:
 
 	/* Flush the default context image to memory, and enable powersaving. */
 	if (intel_gt_wait_for_idle(gt, I915_GEM_IDLE_TIMEOUT) == -ETIME) {
+		struct i915_request *rq = requests[CCS0];
+
+		if (ccs0_request_error && rq)
+			*ccs0_request_error = i915_request_completed(rq) ?
+				READ_ONCE(rq->fence.error) : -ETIME;
 		err = -EIO;
 		goto out;
 	}
@@ -604,12 +614,16 @@ err:
 	for (id = 0; id < ARRAY_SIZE(requests); id++) {
 		struct i915_request *rq;
 		struct file *state;
+		int fence_error;
 
 		rq = requests[id];
 		if (!rq)
 			continue;
 
-		if (rq->fence.error) {
+		fence_error = READ_ONCE(rq->fence.error);
+		if (fence_error) {
+			if (ccs0_request_error && id == CCS0)
+				*ccs0_request_error = fence_error;
 			err = -EIO;
 			goto out;
 		}
@@ -648,6 +662,32 @@ out:
 		i915_request_put(rq);
 		intel_context_put(ce);
 	}
+	return err;
+}
+
+static int engines_record_defaults(struct intel_gt *gt, bool *retry_without_ccs0)
+{
+	const intel_engine_mask_t mask = gt->info.engine_mask;
+	int ccs0_request_error = 0;
+	int err;
+
+	if (!IS_SRIOV_VF(gt->i915) ||
+	    !i915_pci_is_xelp_ccs(INTEL_INFO(gt->i915)) ||
+	    !(mask & BIT(CCS0)))
+		return __engines_record_defaults(gt, mask, NULL);
+
+	/* Verify the mandatory engines before submitting to optional CCS0. */
+	err = __engines_record_defaults(gt, mask & ~BIT(CCS0), NULL);
+	if (err)
+		return err;
+
+	err = __engines_record_defaults(gt, BIT(CCS0), &ccs0_request_error);
+	if (err)
+		gt_warn(gt, "Xe_LP VF CCS0 initialization failed (%pe)\n",
+			ERR_PTR(ccs0_request_error ?: err));
+	if (ccs0_request_error)
+		*retry_without_ccs0 = true;
+
 	return err;
 }
 
@@ -706,7 +746,7 @@ int intel_gt_wait_for_idle(struct intel_gt *gt, long timeout)
 	return intel_uc_wait_for_idle(&gt->uc, remaining_timeout);
 }
 
-int intel_gt_init(struct intel_gt *gt)
+int intel_gt_init(struct intel_gt *gt, bool *retry_without_ccs0)
 {
 	int err;
 
@@ -760,7 +800,7 @@ int intel_gt_init(struct intel_gt *gt)
 	if (err)
 		goto err_gt;
 
-	err = __engines_record_defaults(gt);
+	err = engines_record_defaults(gt, retry_without_ccs0);
 	if (err)
 		goto err_gt;
 
@@ -787,7 +827,7 @@ err_pm:
 err_iov:
 	intel_iov_fini(&gt->iov);
 out_fw:
-	if (err)
+	if (err && !*retry_without_ccs0)
 		intel_gt_set_wedged_on_init(gt);
 	intel_uncore_forcewake_put(gt->uncore, FORCEWAKE_ALL);
 	return err;
@@ -926,7 +966,7 @@ static int intel_gt_tile_setup(struct intel_gt *gt, phys_addr_t phys_addr)
 	return 0;
 }
 
-int intel_gt_probe_all(struct drm_i915_private *i915)
+int intel_gt_probe_all(struct drm_i915_private *i915, bool skip_xelp_ccs0)
 {
 	struct pci_dev *pdev = to_pci_dev(i915->drm.dev);
 	struct intel_gt *gt = to_gt(i915);
@@ -953,9 +993,11 @@ int intel_gt_probe_all(struct drm_i915_private *i915)
 	gt->info.engine_mask = INTEL_INFO(i915)->platform_engine_mask;
 
 	if (i915->params.xelp_enable_ccs && i915_pci_is_xelp_ccs(INTEL_INFO(i915))) {
-		gt->info.engine_mask |= BIT(CCS0);
 		RUNTIME_INFO(i915)->ppgtt_size = 47;
-		drm_info(&i915->drm, "Enabling experimental CCS0 on Xe_LP\n");
+		if (!skip_xelp_ccs0 || !IS_SRIOV_VF(i915)) {
+			gt->info.engine_mask |= BIT(CCS0);
+			drm_info(&i915->drm, "Enabling experimental CCS0 on Xe_LP\n");
+		}
 	}
 
 	gt_dbg(gt, "Setting up %s\n", gt->name);

@@ -1144,7 +1144,8 @@ void i915_gem_drain_workqueue(struct drm_i915_private *i915)
 	drain_workqueue(i915->wq);
 }
 
-int i915_gem_init(struct drm_i915_private *dev_priv)
+int i915_gem_init(struct drm_i915_private *dev_priv, bool skip_xelp_ccs0,
+		  bool *retry_without_ccs0)
 {
 	struct intel_gt *gt;
 	unsigned int i;
@@ -1192,7 +1193,7 @@ int i915_gem_init(struct drm_i915_private *dev_priv)
 	intel_clock_gating_init(&dev_priv->drm);
 
 	for_each_gt(gt, dev_priv, i) {
-		ret = intel_gt_init(gt);
+		ret = intel_gt_init(gt, retry_without_ccs0);
 		if (ret)
 			goto err_unlock;
 	}
@@ -1215,15 +1216,14 @@ int i915_gem_init(struct drm_i915_private *dev_priv)
 err_unlock:
 	i915_gem_drain_workqueue(dev_priv);
 
-	if (ret != -EIO) {
+	/* Both attempts of a CCS0 retry must fully unwind on failure. */
+	if (ret != -EIO || *retry_without_ccs0 || skip_xelp_ccs0) {
 		for_each_gt(gt, dev_priv, i) {
 			intel_gt_driver_remove(gt);
 			intel_gt_driver_release(gt);
 			intel_uc_cleanup_firmwares(&gt->uc);
 		}
-	}
-
-	if (ret == -EIO) {
+	} else {
 		/*
 		 * Allow engines or uC initialisation to fail by marking the GPU
 		 * as wedged. But we only want to do this when the GPU is angry,

@@ -73,7 +73,8 @@ int i915_gem_object_unbind(struct drm_i915_gem_object *obj,
 
 void i915_gem_runtime_suspend(struct drm_i915_private *i915);
 
-int __must_check i915_gem_init(struct drm_i915_private *i915);
+int __must_check i915_gem_init(struct drm_i915_private *i915, bool skip_xelp_ccs0,
+			     bool *retry_without_ccs0);
 void i915_gem_driver_register(struct drm_i915_private *i915);
 void i915_gem_driver_unregister(struct drm_i915_private *i915);
 void i915_gem_driver_remove(struct drm_i915_private *i915);

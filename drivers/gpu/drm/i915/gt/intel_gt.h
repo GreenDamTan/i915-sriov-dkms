@@ -135,7 +135,7 @@ int intel_root_gt_init_early(struct drm_i915_private *i915);
 int intel_gt_assign_ggtt(struct intel_gt *gt);
 int intel_gt_init_mmio(struct intel_gt *gt);
 int __must_check intel_gt_init_hw(struct intel_gt *gt);
-int intel_gt_init(struct intel_gt *gt);
+int intel_gt_init(struct intel_gt *gt, bool *retry_without_ccs0);
 void intel_gt_driver_register(struct intel_gt *gt);
 
 void intel_gt_driver_unregister(struct intel_gt *gt);
@@ -173,7 +173,7 @@ static inline bool intel_gt_is_wedged(const struct intel_gt *gt)
 	return unlikely(test_bit(I915_WEDGED, &gt->reset.flags));
 }
 
-int intel_gt_probe_all(struct drm_i915_private *i915);
+int intel_gt_probe_all(struct drm_i915_private *i915, bool skip_xelp_ccs0);
 int intel_gt_tiles_init(struct drm_i915_private *i915);
 
 #define for_each_gt(gt__, i915__, id__) \

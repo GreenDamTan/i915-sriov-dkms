@@ -114,6 +114,7 @@
 #include "i915_memcpy.h"
 #include "i915_overlay.h"
 #include "i915_panic.h"
+#include "i915_pci.h"
 #include "i915_perf.h"
 #include "i915_query.h"
 #include "i915_reg.h"
@@ -862,9 +863,11 @@ static void i915_virtualization_probe(struct drm_i915_private *i915)
 }
 
 /**
- * i915_driver_probe - setup chip and create an initial config
+ * i915_driver_probe_once - setup chip and create an initial config
  * @pdev: PCI device
  * @ent: matching PCI ID entry
+ * @skip_xelp_ccs0: skip experimental CCS0 after a failed VF probe
+ * @retry_without_ccs0: reports an isolated CCS0 startup request failure
  *
  * The driver probe routine has to do several things:
  *   - drive output discovery via intel_display_driver_probe()
@@ -872,7 +875,9 @@ static void i915_virtualization_probe(struct drm_i915_private *i915)
  *   - allocate initial config memory
  *   - setup the DRM framebuffer with the allocated memory
  */
-int i915_driver_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
+static int i915_driver_probe_once(struct pci_dev *pdev,
+				 const struct pci_device_id *ent,
+				 bool skip_xelp_ccs0, bool *retry_without_ccs0)
 {
 	struct drm_i915_private *i915;
 	struct intel_display *display;
@@ -905,7 +910,7 @@ int i915_driver_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (ret < 0)
 		goto out_runtime_pm_put;
 
-	ret = intel_gt_probe_all(i915);
+	ret = intel_gt_probe_all(i915, skip_xelp_ccs0);
 	if (ret < 0)
 		goto out_runtime_pm_put;
 
@@ -933,7 +938,7 @@ int i915_driver_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (ret)
 		goto out_cleanup_irq;
 
-	ret = i915_gem_init(i915);
+	ret = i915_gem_init(i915, skip_xelp_ccs0, retry_without_ccs0);
 	if (ret)
 		goto out_cleanup_modeset2;
 
@@ -989,8 +994,40 @@ out_runtime_pm_put:
 	i915_driver_late_release(i915);
 out_pci_disable:
 	pci_disable_device(pdev);
-	i915_probe_error(i915, "Device initialization failed (%d)\n", ret);
+	if (!*retry_without_ccs0)
+		i915_probe_error(i915, "Device initialization failed (%d)\n", ret);
 	return ret;
+}
+
+int i915_driver_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
+{
+	const struct intel_device_info *info = (const void *)ent->driver_data;
+	struct device *dev = &pdev->dev;
+	bool retry_without_ccs0 = false;
+	void *group;
+	int ret;
+
+	if (!i915_modparams.xelp_enable_ccs || !i915_pci_is_xelp_ccs(info))
+		return i915_driver_probe_once(pdev, ent, false, &retry_without_ccs0);
+
+	/* Release the first attempt's managed resources before probing again. */
+	group = devres_open_group(dev, NULL, GFP_KERNEL);
+	if (!group)
+		return -ENOMEM;
+
+	ret = i915_driver_probe_once(pdev, ent, false, &retry_without_ccs0);
+	if (ret != -EIO || !retry_without_ccs0) {
+		devres_remove_group(dev, group);
+		return ret;
+	}
+
+	devres_release_group(dev, group);
+	pci_set_drvdata(pdev, NULL);
+
+	dev_warn(dev, "Xe_LP VF CCS0 startup request failed, retrying without CCS0\n");
+	/* The next probe resets the VF GuC state in intel_iov_init_mmio(). */
+	retry_without_ccs0 = false;
+	return i915_driver_probe_once(pdev, ent, true, &retry_without_ccs0);
 }
 
 void i915_driver_remove(struct drm_i915_private *i915)
