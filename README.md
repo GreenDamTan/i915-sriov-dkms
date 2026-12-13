@@ -11,6 +11,8 @@ This package is **highly experimental**, you should only use it when you know wh
 
 You need to install this dkms module in **both host and guest!**
 
+For optional GCC precompiled headers, see [PCH build instructions and measurements](docs/pch.md).
+
 ## Required kernel
 
 **Required kernel**: 6.18.x ~ 7.2.x

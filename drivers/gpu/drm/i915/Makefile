@@ -448,3 +448,9 @@ endif
 
 obj-m += i915.o
 obj-m += kvmgt.o
+
+ifeq ($(I915_SRIOV_PCH),1)
+pch_module := i915
+include $(src)/../pch.mk
+endif
+clean-files += ipch

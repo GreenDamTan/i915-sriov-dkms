@@ -376,3 +376,9 @@ obj-m += xe.o
 
 uses_generated_oob := $(addprefix $(obj)/, $(xe-y))
 $(uses_generated_oob): $(obj)/generated/xe_wa_oob.h $(obj)/generated/xe_device_wa_oob.h
+
+ifeq ($(I915_SRIOV_PCH),1)
+pch_module := xe
+include $(src)/../pch.mk
+endif
+clean-files += ipch
