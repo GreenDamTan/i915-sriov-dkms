@@ -140,6 +140,7 @@ static inline bool intel_guc_ct_enabled(const struct intel_guc_ct *ct)
 	GEM_BUG_ON(!FIELD_FIT(INTEL_GUC_CT_SEND_G2H_DW_MASK, len_)); \
 	(FIELD_PREP(INTEL_GUC_CT_SEND_G2H_DW_MASK, len_) | INTEL_GUC_CT_SEND_NB); \
 })
+int intel_guc_ct_probe_registration(struct intel_guc_ct *ct, const u32 *action, u32 len);
 int intel_guc_ct_send(struct intel_guc_ct *ct, const u32 *action, u32 len,
 		      u32 *response_buf, u32 response_buf_size, u32 flags);
 void intel_guc_ct_event_handler(struct intel_guc_ct *ct);

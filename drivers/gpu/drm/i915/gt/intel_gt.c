@@ -17,6 +17,7 @@
 #include "i915_reg.h"
 #include "intel_context.h"
 #include "intel_engine_pm.h"
+#include "intel_engine_user.h"
 #include "intel_engine_regs.h"
 #include "intel_ggtt_gmch.h"
 #include "intel_gt.h"
@@ -569,8 +570,26 @@ static int __engines_record_defaults(struct intel_gt *gt)
 		if (err)
 			goto err;
 
+		if (intel_engine_needs_ccs_probe(engine))
+			set_bit(CONTEXT_VF_CCS_PROBE, &ce->flags);
 		rq = i915_request_create(ce);
+		clear_bit(CONTEXT_VF_CCS_PROBE, &ce->flags);
 		if (IS_ERR(rq)) {
+			if (PTR_ERR(rq) == -EOPNOTSUPP &&
+			    test_bit(CONTEXT_VF_CCS_REJECTED, &ce->flags)) {
+				intel_renderstate_fini(&so, ce);
+				intel_context_put(ce);
+				gt_warn(gt, "VF CCS0 registration rejected by GuC (0x62), skipping CCS0\n");
+				/*
+				 * No request was submitted. Keep the engine allocated
+				 * until its asynchronous context and PM users drain.
+				 */
+				gt->info.engine_mask &= ~BIT(id);
+				gt->info.num_engines--;
+				gt->engine_class[engine->class][engine->instance] = NULL;
+				gt->rejected_ccs0 = fetch_and_zero(&gt->engine[id]);
+				continue;
+			}
 			err = PTR_ERR(rq);
 			goto err_fini;
 		}
@@ -613,6 +632,9 @@ err:
 			err = -EIO;
 			goto out;
 		}
+
+		if (intel_engine_needs_ccs_probe(rq->engine))
+			intel_engine_add_user(rq->engine);
 
 		GEM_BUG_ON(!test_bit(CONTEXT_ALLOC_BIT, &rq->context->flags));
 		if (!rq->context->state)

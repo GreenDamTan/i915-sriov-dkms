@@ -715,6 +715,10 @@ void intel_engines_release(struct intel_gt *gt)
 	if (!intel_gt_gpu_reset_clobbers_display(gt))
 		intel_gt_reset_all_engines(gt);
 
+	/* Restore the private slot only for release and final RCU cleanup. */
+	if (gt->rejected_ccs0)
+		gt->engine[CCS0] = fetch_and_zero(&gt->rejected_ccs0);
+
 	/* Decouple the backend; but keep the layout for late GPU resets */
 	for_each_engine(engine, gt, id) {
 		if (!engine->release)
@@ -730,6 +734,14 @@ void intel_engines_release(struct intel_gt *gt)
 	}
 
 	llist_del_all(&gt->i915->uabi_engines_llist);
+}
+
+bool intel_engine_needs_ccs_probe(const struct intel_engine_cs *engine)
+{
+	return engine->id == CCS0 && IS_SRIOV_VF(engine->i915) &&
+	       engine->gt->info.id == 0 &&
+	       !(INTEL_INFO(engine->i915)->platform_engine_mask & BIT(CCS0)) &&
+	       intel_engine_uses_guc(engine);
 }
 
 void intel_engine_free_request_pool(struct intel_engine_cs *engine)
@@ -1565,7 +1577,9 @@ int intel_engines_init(struct intel_gt *gt)
 		if (err)
 			return err;
 
-		intel_engine_add_user(engine);
+		/* Defer publishing optional VF engines until GuC accepts them. */
+		if (!intel_engine_needs_ccs_probe(engine))
+			intel_engine_add_user(engine);
 	}
 
 	return 0;

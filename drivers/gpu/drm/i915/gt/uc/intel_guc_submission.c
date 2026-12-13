@@ -2800,7 +2800,13 @@ retry:
 
 	GEM_BUG_ON(len > ARRAY_SIZE(action));
 
-	err = intel_guc_send_nb(guc, action, len, 0);
+	if (unlikely(loop && test_bit(CONTEXT_VF_CCS_PROBE, &ce->flags))) {
+		err = intel_guc_ct_probe_registration(&guc->ct, action, len);
+		if (err == -EOPNOTSUPP)
+			set_bit(CONTEXT_VF_CCS_REJECTED, &ce->flags);
+	} else {
+		err = intel_guc_send_nb(guc, action, len, 0);
+	}
 	gt_ggtt_address_read_unlock(guc_to_gt(guc), srcu);
 	if (unlikely(err == -EBUSY && loop)) {
 		intel_guc_send_wait(&sleep_period_us, not_atomic);
@@ -3197,7 +3203,9 @@ static int try_context_registration(struct intel_context *ce, bool loop)
 	} else {
 		with_intel_runtime_pm(runtime_pm, wakeref)
 			ret = register_context(ce, loop);
-		if (unlikely(ret == -EBUSY)) {
+		if (unlikely(ret == -EBUSY ||
+			     ((ret == -EOPNOTSUPP || ret == -EIO) &&
+			      test_bit(CONTEXT_VF_CCS_PROBE, &ce->flags)))) {
 			clr_ctx_id_mapping(guc, ctx_id);
 		} else if (unlikely(ret == -ENODEV)) {
 			clr_ctx_id_mapping(guc, ctx_id);

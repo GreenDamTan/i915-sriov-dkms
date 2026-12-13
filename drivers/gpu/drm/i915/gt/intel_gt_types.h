@@ -213,6 +213,8 @@ struct intel_gt {
 	} stats;
 
 	struct intel_engine_cs *engine[I915_NUM_ENGINES];
+	/* Kept alive for normal teardown after a rejected VF registration. */
+	struct intel_engine_cs *rejected_ccs0;
 	struct intel_engine_cs *engine_class[MAX_ENGINE_CLASS + 1]
 					    [MAX_ENGINE_INSTANCE + 1];
 	enum intel_submission_method submission_method;

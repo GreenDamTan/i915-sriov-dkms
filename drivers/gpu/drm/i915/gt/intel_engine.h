@@ -210,6 +210,7 @@ void intel_engine_cleanup(struct intel_engine_cs *engine);
 int intel_engines_init_mmio(struct intel_gt *gt);
 int intel_engines_init(struct intel_gt *gt);
 
+bool intel_engine_needs_ccs_probe(const struct intel_engine_cs *engine);
 void intel_engine_free_request_pool(struct intel_engine_cs *engine);
 
 void intel_engines_release(struct intel_gt *gt);

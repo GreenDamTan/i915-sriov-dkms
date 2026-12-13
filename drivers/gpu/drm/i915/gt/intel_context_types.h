@@ -133,6 +133,8 @@ struct intel_context {
 #define CONTEXT_EXITING			13
 #define CONTEXT_LOW_LATENCY		14
 #define CONTEXT_OWN_STATE		15
+#define CONTEXT_VF_CCS_PROBE		16
+#define CONTEXT_VF_CCS_REJECTED		17
 
 	struct {
 		u64 timeout_us;

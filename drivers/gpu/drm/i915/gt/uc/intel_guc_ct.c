@@ -9,6 +9,7 @@
 #include <linux/time64.h>
 #include <linux/timekeeping.h>
 
+#include "abi/guc_errors_abi.h"
 #include "i915_drv.h"
 #include "i915_wait_util.h"
 #include "intel_guc_ct.h"
@@ -744,7 +745,7 @@ static int has_room_nb(struct intel_guc_ct *ct, u32 h2g_dw, u32 g2h_dw)
 static int ct_send_nb(struct intel_guc_ct *ct,
 		      const u32 *action,
 		      u32 len,
-		      u32 flags)
+		      u32 flags, struct ct_request *probe)
 {
 	struct intel_guc_ct_buffer *ctb = &ct->ctbs.send;
 	unsigned long spin_flags;
@@ -759,9 +760,22 @@ static int ct_send_nb(struct intel_guc_ct *ct,
 		goto out;
 
 	fence = ct_get_next_fence(ct);
+	/* Publish the fence before GuC can consume the ring entry. */
+	if (probe) {
+		probe->fence = fence;
+		spin_lock(&ct->requests.lock);
+		list_add_tail(&probe->link, &ct->requests.pending);
+		spin_unlock(&ct->requests.lock);
+	}
 	ret = ct_write(ct, action, len, fence, flags);
-	if (unlikely(ret))
+	if (unlikely(ret)) {
+		if (probe) {
+			spin_lock(&ct->requests.lock);
+			list_del(&probe->link);
+			spin_unlock(&ct->requests.lock);
+		}
 		goto out;
+	}
 
 	g2h_reserve_space(ct, g2h_len_dw);
 	intel_guc_notify(ct_to_guc(ct));
@@ -770,6 +784,56 @@ out:
 	spin_unlock_irqrestore(&ctb->lock, spin_flags);
 
 	return ret;
+}
+
+/*
+ * FAST_REQUEST has no positive acknowledgement. Observe only an explicit
+ * rejection before the first scheduling command. Silence still requires
+ * the usual default-context execution test.
+ */
+int intel_guc_ct_probe_registration(struct intel_guc_ct *ct, const u32 *action, u32 len)
+{
+	struct ct_request probe = {};
+	unsigned long flags;
+	u32 status;
+	int err;
+
+	might_sleep();
+	if (!intel_guc_ct_enabled(ct))
+		return -ENODEV;
+	if (ct->ctbs.send.broken)
+		return -EPIPE;
+
+	err = ct_send_nb(ct, action, len, MAKE_SEND_FLAGS(0), &probe);
+	if (err)
+		return err;
+
+	/*
+	 * Allow an existing H2G backlog to drain first. A matching failure
+	 * ends both waits immediately. An empty ring means GuC has read the
+	 * command, but does not guarantee delivery of any G2H response.
+	 */
+	wait_for(READ_ONCE(probe.status) || !intel_guc_ct_enabled(ct) ||
+		 READ_ONCE(ct->ctbs.send.desc->head) == READ_ONCE(ct->ctbs.send.tail),
+		 GUC_CTB_RESPONSE_TIMEOUT_LONG_MS);
+	wait_for(READ_ONCE(probe.status) || !intel_guc_ct_enabled(ct), 50);
+	spin_lock_irqsave(&ct->requests.lock, flags);
+	list_del(&probe.link);
+	status = probe.status;
+	spin_unlock_irqrestore(&ct->requests.lock, flags);
+
+	if (!intel_guc_ct_enabled(ct))
+		return -ENODEV;
+	if (!status)
+		return 0;
+	if (FIELD_GET(GUC_HXG_MSG_0_TYPE, status) == GUC_HXG_TYPE_RESPONSE_FAILURE &&
+	    FIELD_GET(GUC_HXG_FAILURE_MSG_0_ERROR, status) ==
+	    INTEL_GUC_RESPONSE_INVALID_CONTEXT_REGISTRATION)
+		return -EOPNOTSUPP;
+
+	CT_ERROR(ct, "Unexpected registration response %#x (fence %u)\n",
+		 status, probe.fence);
+	return -EIO;
 }
 
 static int ct_send(struct intel_guc_ct *ct,
@@ -913,7 +977,7 @@ int intel_guc_ct_send(struct intel_guc_ct *ct, const u32 *action, u32 len,
 		return -EPIPE;
 
 	if (flags & INTEL_GUC_CT_SEND_NB)
-		return ct_send_nb(ct, action, len, flags);
+		return ct_send_nb(ct, action, len, flags, NULL);
 
 	ret = ct_send(ct, action, len, response_buf, response_buf_size, &status);
 	if (I915_SELFTEST_ONLY(flags & INTEL_GUC_CT_SEND_SELFTEST))
